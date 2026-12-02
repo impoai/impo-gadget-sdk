@@ -5,6 +5,7 @@ listenai_library_sources(
     impo_link_streams.c
     impo_glue_commands.c
     link_glue_logic.c
+    link_camera.c
     link_cmds.c
     link_creds.c
     link_identity.c

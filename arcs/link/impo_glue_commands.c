@@ -68,3 +68,24 @@ impo_power_t impo_state_power(void)
     out.usb = p.usb_power;
     return out;
 }
+
+/* Native ARCS command tables own capabilities; there is no ESP32 UI board. */
+#include "../platform/arcs/esp_compat/include/impo_board.h"
+const impo_board_t *impo_board = NULL;
+bool impo_board_offers(const char *name) { (void)name; return true; }
+
+/* Optional ESP32 description symbol consumed by the shared Link. Native ARCS
+ * adds its real metadata via gadget_fill_capabilities above, not this layer. */
+const char platform_json[] __asm__("_binary_platform_json_start") = "{}";
+
+/* Settings read by the current shared Link's device.health response. */
+#include "gadget_sound.h"
+int impo_settings_volume(void) { return gadget_sound_volume(); }
+int impo_settings_brightness(void)
+{
+#if CONFIG_BOARD_ARCS_MINI_YUNBAO
+    return 70; /* This panel's configured fixed level; no mutable setting. */
+#else
+    return -1; /* Unknown on other ARCS boards, never invent a measured value. */
+#endif
+}

@@ -34,7 +34,22 @@ typedef struct {
     uint32_t check;
 } crash_rec_t;
 
+#if defined(__riscv)
 static crash_rec_t s_rec __attribute__((section(".noinit.gadget_crash")));
+#else
+static crash_rec_t s_rec; /* Native lifecycle tests do not model reset-retained SRAM. */
+#endif
+static crash_rec_t s_previous;
+static bool s_previous_valid;
+
+static void record_barrier(void)
+{
+#if defined(__riscv)
+    __asm__ volatile("fence rw, rw");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
 
 static uint32_t rec_check(const crash_rec_t *r)
 {
@@ -63,7 +78,7 @@ void plat_crash_note_stall(const char *task, const char *where, uint32_t silent_
     strncpy(s_rec.where, where, sizeof(s_rec.where) - 1);
     s_rec.where[sizeof(s_rec.where) - 1] = '\0';
     s_rec.check = rec_check(&s_rec);
-    __asm__ volatile("fence rw, rw");
+    record_barrier();
 }
 
 void plat_crash_boot_stage(const char *stage)
@@ -81,7 +96,7 @@ void plat_crash_boot_stage(const char *stage)
     strncpy(s_rec.where, stage, sizeof(s_rec.where) - 1);
     s_rec.where[sizeof(s_rec.where) - 1] = '\0';
     s_rec.check = rec_check(&s_rec);
-    __asm__ volatile("fence rw, rw");
+    record_barrier();
 }
 
 void plat_crash_boot_done(void)
@@ -98,17 +113,29 @@ static void on_exception(void)
     s_rec.mepc = (uint32_t)__RV_CSR_READ(CSR_MEPC);
     s_rec.mtval = (uint32_t)__RV_CSR_READ(CSR_MTVAL);
     s_rec.mdcause = (uint32_t)__RV_CSR_READ(CSR_MDCAUSE);
-    s_rec.uptime_ms = (uint32_t)(xTaskGetTickCountFromISR() * portTICK_PERIOD_MS);
+    /* A synchronous exception is not an ISR. The 0.1.8 port validates the
+     * interrupt bit in FromISR APIs and asserts here, hiding the original
+     * fault behind a nested exception. Leave time unknown; use the preceding
+     * UART timestamps instead. Task handle/name below are plain TCB reads. */
+    s_rec.uptime_ms = 0;
     TaskHandle_t cur = xTaskGetCurrentTaskHandle();
     const char *name = cur ? pcTaskGetName(cur) : "?";
     strncpy(s_rec.task, name ? name : "?", sizeof(s_rec.task) - 1);
     s_rec.task[sizeof(s_rec.task) - 1] = '\0';
     s_rec.check = rec_check(&s_rec);
-    __asm__ volatile("fence rw, rw");
+    record_barrier();
 }
 
 void plat_crash_init(void)
 {
+    /* Startup log lines can precede USB enumeration. Keep a read-only copy
+     * for this boot instead of losing the evidence after the one-shot log. */
+    s_previous_valid = s_rec.magic == CRASH_MAGIC && s_rec.check == rec_check(&s_rec);
+    if (s_previous_valid) {
+        s_previous = s_rec;
+        s_previous.task[sizeof(s_previous.task)-1] = '\0';
+        s_previous.where[sizeof(s_previous.where)-1] = '\0';
+    }
     if (s_rec.magic == CRASH_MAGIC && s_rec.check == rec_check(&s_rec)) {
         s_rec.task[sizeof(s_rec.task) - 1] = '\0';
         if (s_rec.mcause == MCAUSE_BOOT) {
@@ -134,4 +161,17 @@ void plat_crash_init(void)
         s_rec.magic = 0;  /* report once; count restarts */
     }
     Exception_User_Register_EXC((unsigned long)on_exception);
+}
+
+void plat_crash_report_previous(void)
+{
+    if (!s_previous_valid) {
+        LISA_LOGI(TAG, "reset_record valid=0");
+        return; /* Absence does not prove a reset was clean or user initiated. */
+    }
+    LISA_LOGI(TAG, "reset_record valid=1 count=%u cause=%08x uptime_ms=%u",
+              (unsigned)s_previous.count, (unsigned)s_previous.mcause, (unsigned)s_previous.uptime_ms);
+    LISA_LOGI(TAG, "reset_pc mepc=%08x mtval=%08x mdcause=%08x",
+              (unsigned)s_previous.mepc, (unsigned)s_previous.mtval, (unsigned)s_previous.mdcause);
+    LISA_LOGI(TAG, "reset_task task=%s where=%s", s_previous.task, s_previous.where);
 }

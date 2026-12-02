@@ -9,7 +9,13 @@
 
 void gadget_vad_init(gadget_vad_t *v)
 {
+    gadget_vad_init_pause(v, GADGET_VAD_PAUSE_MS);
+}
+
+void gadget_vad_init_pause(gadget_vad_t *v, uint32_t pause_ms)
+{
     memset(v, 0, sizeof(*v));
+    v->pause_ms = pause_ms >= 600 && pause_ms <= 2000 ? pause_ms : GADGET_VAD_PAUSE_MS;
     v->floor_min = UINT32_MAX;
     v->threshold = GADGET_VAD_MIN_RMS;
 }
@@ -36,7 +42,7 @@ gadget_vad_result_t gadget_vad_frame(gadget_vad_t *v, uint32_t rms, uint32_t fra
     } else {
         v->quiet_ms += frame_ms;
     }
-    if (v->heard && v->quiet_ms >= GADGET_VAD_PAUSE_MS) {
+    if (v->heard && v->quiet_ms >= v->pause_ms) {
         return GADGET_VAD_PAUSE;
     }
     if (!v->heard && v->t_ms >= GADGET_VAD_NO_SPEECH_MS) {
@@ -64,6 +70,7 @@ void gadget_lines_feed(gadget_lines_t *l, const uint8_t *data, size_t len)
     for (size_t i = 0; i < len; i++) {
         char c = (char)data[i];
         if (c == '\n') {
+            if (l->overflow) l->dropped++;
             if (!l->overflow && l->len > 0) {
                 if (l->buf[l->len - 1] == '\r') {
                     l->len--;
@@ -166,7 +173,7 @@ char *gadget_chat_feed(gadget_chat_t *c, const char *line, char parent[GADGET_CH
     bool full = strcmp(ev, "message.assistant") == 0;
     if ((start || done || full) && id != NULL) {
         int m = find_msg(c, id, true);
-        if (m >= 0 && par != NULL && strlen(par) < GADGET_CHAT_ID_MAX) {
+        if (m >= 0 && par != NULL && par[0] && strlen(par) < GADGET_CHAT_ID_MAX) {
             strcpy(c->msg[m].parent, par);
         }
         const char *text = str_of(p, "display_text");
@@ -174,7 +181,16 @@ char *gadget_chat_feed(gadget_chat_t *c, const char *line, char parent[GADGET_CH
             text = str_of(p, "content");
         }
         bool ready = !cJSON_IsFalse(cJSON_GetObjectItem(p, "display_text_ready"));
-        if ((done || full) && m >= 0 && !c->msg[m].done && ready && text != NULL && text[0] != '\0') {
+        if ((done || full) && m >= 0 && text != NULL && text[0] != '\0') {
+            if (c->msg[m].done) c->duplicates++;
+            else if (!ready) c->not_ready++;
+            else if (!c->msg[m].parent[0]) c->missing_parent++;
+        }
+        /* A later full event may provide the parent absent from message_done.
+         * Do not consume/deduplicate an unassociated completion: the caller must
+         * never speak it, and must still be able to accept its enriched repeat. */
+        if ((done || full) && m >= 0 && !c->msg[m].done && ready &&
+            c->msg[m].parent[0] && text != NULL && text[0] != '\0') {
             size_t n = strlen(text) + 1;
             out = malloc(n);
             if (out != NULL) {

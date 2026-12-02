@@ -149,7 +149,7 @@ static void play_task(void *arg)
     vTaskDelete(NULL);
 }
 
-int gadget_play_url(const char *url, const char **why)
+int gadget_play_url_tracked(const char *url, const char **why, uint32_t *playback_id)
 {
     if (url == NULL || strncmp(url, "https://", 8) != 0 || strlen(url) >= URL_MAX) {
         *why = "url must be https:// and at most 511 characters";
@@ -163,6 +163,7 @@ int gadget_play_url(const char *url, const char **why)
     strcpy(s_url, url);
     strcpy(s_last_url, url);
     s_gen = gadget_sound_begin("play_url");
+    if(playback_id)*playback_id=s_gen;
     if (xTaskCreate(play_task, "gadget_play", 8192 / sizeof(StackType_t), NULL, 3, NULL) != pdPASS) {
         s_busy = false;
         gadget_sound_end(s_gen, "out of memory");
@@ -171,6 +172,8 @@ int gadget_play_url(const char *url, const char **why)
     }
     return 0;
 }
+
+int gadget_play_url(const char *url,const char **why) { return gadget_play_url_tracked(url,why,NULL); }
 
 const char *gadget_play_url_last(void)
 {

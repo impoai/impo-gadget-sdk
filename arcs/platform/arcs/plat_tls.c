@@ -7,6 +7,9 @@
 #include <string.h>
 #include <stdlib.h>
 
+#include "lwip/sockets.h"
+#include "sal_socket.h"
+
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
 #include "mbedtls/error.h"
@@ -27,9 +30,10 @@ int closesocket(int s);
 #include "lisa_log.h"
 
 /*
- * The socket is non-blocking: the SDK's mbedtls_net_recv_timeout() only honours
- * its timeout that way (on a blocking socket recv() waits forever). Writes that
- * cannot go out yet are retried every POLL_MS for at most WRITE_TIMEOUT_MS.
+ * Keep the socket and receive BIO non-blocking; this file owns the deadlines.
+ * The SDK's recv_timeout(0) changed from an immediate poll in 0.1.6 to an
+ * infinite wait in 0.1.8. Using it would stall the shared RX/TX session when
+ * the peer is quiet. Writes retry every POLL_MS for at most WRITE_TIMEOUT_MS.
  */
 #define POLL_MS           10
 #define WRITE_TIMEOUT_MS  15000
@@ -42,6 +46,7 @@ struct plat_tls {
     mbedtls_ssl_config conf;
     mbedtls_ctr_drbg_context drbg;
     mbedtls_entropy_context entropy;
+    uint64_t started_ms, last_tx_ms, last_rx_ms, tx_bytes, rx_bytes;
 };
 
 /* Parsed once and shared read-only by every connection. */
@@ -89,6 +94,18 @@ static int load_ca(void)
     return ret;
 }
 
+/* A WS header and its masked payload are separate TLS records. Do not make
+ * small records wait for Nagle plus a remote delayed ACK on a high-RTT path. */
+static void tune_tcp(mbedtls_net_context *net)
+{
+    int enabled = 1;
+    if (sal_setsockopt(net->fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) != 0) {
+        LISA_LOGW(TAG, "TCP_NODELAY unavailable (errno %d)", errno);
+    } else {
+        LISA_LOGI(TAG, "TCP_NODELAY enabled");
+    }
+}
+
 static void log_error(const char *what, int ret)
 {
     char msg[96];
@@ -96,7 +113,42 @@ static void log_error(const char *what, int ret)
     LISA_LOGE(TAG, "%s: -0x%04x %s (errno %d)", what, -ret, msg, errno);
 }
 
+static void log_stream_failure(plat_tls_t *t, const char *what, int ret)
+{
+    log_error(what, ret);
+    uint64_t now = plat_uptime_ms();
+    LISA_LOGE(TAG, "tls_progress phase=%s age_ms=%llu tx_bytes=%llu rx_bytes=%llu",
+        what, (unsigned long long)(now-t->started_ms),
+        (unsigned long long)t->tx_bytes, (unsigned long long)t->rx_bytes);
+    LISA_LOGE(TAG, "tls_idle tx_ms=%llu rx_ms=%llu",
+        (unsigned long long)(now-t->last_tx_ms), (unsigned long long)(now-t->last_rx_ms));
+    if (ret == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE) {
+        /* Both pinned ListenAI ABIs use mbedTLS 2.x and retain this record
+         * until the next read. Expose only the alert's two numeric fields;
+         * never dump TLS application data, keys or request contents. */
+        if (t->ssl.in_msgtype == MBEDTLS_SSL_MSG_ALERT && t->ssl.in_msg && t->ssl.in_msglen == 2) {
+            LISA_LOGE(TAG, "tls_peer_alert level=%u description=%u",
+                (unsigned)t->ssl.in_msg[0], (unsigned)t->ssl.in_msg[1]);
+        } else LISA_LOGE(TAG, "tls_peer_alert unavailable");
+    }
+}
+
+static int tls_send(void *ctx, const unsigned char *buf, size_t len)
+{
+    int ret = mbedtls_net_send(ctx, buf, len);
+    /* mbedTLS's flush loop returns zero as success to ssl_write_real(), even
+     * when a zero-returning BIO left the record unfinished. Never acknowledge
+     * that unsent application data as written. */
+    return ret == 0 && len > 0 ? MBEDTLS_ERR_NET_CONN_RESET : ret;
+}
+
 plat_tls_t *plat_tls_connect(const char *host, uint16_t port, uint32_t timeout_ms, int *err)
+{
+    return plat_tls_connect_named(host, port, NULL, timeout_ms, err);
+}
+
+plat_tls_t *plat_tls_connect_named(const char *host, uint16_t port, const char *tls_name,
+                                   uint32_t timeout_ms, int *err)
 {
     int ret;
     if (err != NULL) {
@@ -123,6 +175,7 @@ plat_tls_t *plat_tls_connect(const char *host, uint16_t port, uint32_t timeout_m
         }
         return NULL;
     }
+    t->started_ms = t->last_tx_ms = t->last_rx_ms = plat_uptime_ms();
     mbedtls_net_init(&t->net);
     mbedtls_ssl_init(&t->ssl);
     mbedtls_ssl_config_init(&t->conf);
@@ -142,6 +195,7 @@ plat_tls_t *plat_tls_connect(const char *host, uint16_t port, uint32_t timeout_m
         log_error("tcp connect", ret);
         goto fail;
     }
+    tune_tcp(&t->net);
     if ((ret = mbedtls_net_set_nonblock(&t->net)) != 0) {
         LISA_LOGE(TAG, "set nonblock: %d", ret);
         goto fail;
@@ -158,11 +212,11 @@ plat_tls_t *plat_tls_connect(const char *host, uint16_t port, uint32_t timeout_m
     mbedtls_ssl_conf_read_timeout(&t->conf, timeout_ms);
 
     if ((ret = mbedtls_ssl_setup(&t->ssl, &t->conf)) != 0 ||
-        (ret = mbedtls_ssl_set_hostname(&t->ssl, host)) != 0) {
+        (ret = mbedtls_ssl_set_hostname(&t->ssl, tls_name ? tls_name : host)) != 0) {
         log_error("setup", ret);
         goto fail;
     }
-    mbedtls_ssl_set_bio(&t->ssl, &t->net, mbedtls_net_send, NULL, mbedtls_net_recv_timeout);
+    mbedtls_ssl_set_bio(&t->ssl, &t->net, tls_send, mbedtls_net_recv, NULL);
 
     uint64_t hs_start = plat_uptime_ms();
     while ((ret = mbedtls_ssl_handshake(&t->ssl)) != 0) {
@@ -211,24 +265,46 @@ int plat_tls_write(plat_tls_t *t, const void *buf, size_t len)
             vTaskDelay(pdMS_TO_TICKS(POLL_MS));
             continue;
         }
+        if (ret == 0) {
+            /* A zero-byte send cannot advance a nonempty record. Treat the
+             * connection as unusable rather than spin forever; the caller
+             * must tear it down without replaying an unknown request. */
+            log_stream_failure(t, "write closed", MBEDTLS_ERR_NET_CONN_RESET);
+            return MBEDTLS_ERR_NET_CONN_RESET;
+        }
         if (ret < 0) {
-            log_error("write", ret);
+            log_stream_failure(t, "write", ret);
             return ret;
         }
+        if (ret > 0) { t->tx_bytes += (uint32_t)ret; t->last_tx_ms = plat_uptime_ms(); }
         p += ret;
         left -= (size_t)ret;
+    }
+    uint64_t elapsed = plat_uptime_ms() - start;
+    if (elapsed >= 250) {
+        LISA_LOGW(TAG, "slow write: %u bytes in %u ms", (unsigned)len, (unsigned)elapsed);
     }
     return (int)len;
 }
 
 int plat_tls_read(plat_tls_t *t, void *buf, size_t len, uint32_t timeout_ms)
 {
-    mbedtls_ssl_conf_read_timeout(&t->conf, timeout_ms);
+    uint64_t start = plat_uptime_ms();
     for (;;) {
+        uint64_t elapsed = plat_uptime_ms() - start;
+        if (timeout_ms > 0 && elapsed >= timeout_ms) {
+            return PLAT_TLS_TIMEOUT;
+        }
+        mbedtls_ssl_conf_read_timeout(&t->conf, timeout_ms > 0 ? timeout_ms - (uint32_t)elapsed : 0);
         int ret = mbedtls_ssl_read(&t->ssl, buf, len);
         if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
-            /* A record that needs more bytes; the next read waits for them with the timeout. */
-            vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+            /* Return control to the shared session so it can drain its TX queue. */
+            elapsed = plat_uptime_ms() - start;
+            if (timeout_ms == 0 || elapsed >= timeout_ms) {
+                return PLAT_TLS_TIMEOUT;
+            }
+            uint32_t left = timeout_ms - (uint32_t)elapsed;
+            vTaskDelay(pdMS_TO_TICKS(left < POLL_MS ? left : POLL_MS));
             continue;
         }
         if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
@@ -238,8 +314,9 @@ int plat_tls_read(plat_tls_t *t, void *buf, size_t len, uint32_t timeout_ms)
             return 0;
         }
         if (ret < 0) {
-            log_error("read", ret);
+            log_stream_failure(t, "read", ret);
         }
+        if (ret > 0) { t->rx_bytes += (uint32_t)ret; t->last_rx_ms = plat_uptime_ms(); }
         return ret;
     }
 }

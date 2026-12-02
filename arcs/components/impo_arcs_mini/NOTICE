@@ -1,0 +1,1 @@
+ARCS Mini integration adapted from LeyiGitHub/impo-arcs-mini-firmware at 0d0cc57. New integration code is MIT. Robin remains Apache-2.0 in esp32/avatar. Bitmap fonts derive from Noto Sans SC (Adobe/Google), SIL OFL 1.1, see LICENSE-OFL. stb_image retains its own MIT license. ListenAI SDK, acoustic models and firmware images are not redistributed.

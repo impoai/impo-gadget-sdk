@@ -35,11 +35,13 @@ typedef struct {
     uint32_t floor_min;
     uint32_t threshold;
     uint32_t quiet_ms;
+    uint32_t pause_ms;
     uint32_t loud_ms;        /* above the threshold so far */
     bool heard;
 } gadget_vad_t;
 
 void gadget_vad_init(gadget_vad_t *v);
+void gadget_vad_init_pause(gadget_vad_t *v, uint32_t pause_ms);
 /* One frame's rms. The first GADGET_VAD_CALIBRATE_MS set the threshold:
  * 3 x the quietest frame, kept within the bounds. */
 gadget_vad_result_t gadget_vad_frame(gadget_vad_t *v, uint32_t rms, uint32_t frame_ms);
@@ -49,6 +51,7 @@ gadget_vad_result_t gadget_vad_frame(gadget_vad_t *v, uint32_t rms, uint32_t fra
 typedef struct {
     char *buf;
     size_t len, cap;
+    uint32_t dropped;        /* complete oversized lines discarded */
     bool overflow;           /* the current line is too long: skipped through its newline */
     void (*on_line)(void *ctx, char *line);
     void *ctx;
@@ -83,12 +86,14 @@ typedef struct {
         bool done;              /* handed out already */
     } msg[GADGET_CHAT_TRACK];
     unsigned next;              /* ring slot to reuse */
+    uint32_t missing_parent, not_ready, duplicates;
 } gadget_chat_t;
 
 void gadget_chat_init(gadget_chat_t *c);
 
-/* One subscription line. When it finishes an assistant message not handed out before, returns its
- * text (malloc'd, the caller frees) and fills parent ("" when unknown); else NULL. */
+/* One subscription line. Emit a completed, ready, parent-associated answer once.
+ * Missing-parent completions return NULL without consuming a later enriched
+ * repeat. Returned text is malloc'd; the caller still matches parent to ACK. */
 char *gadget_chat_feed(gadget_chat_t *c, const char *line, char parent[GADGET_CHAT_ID_MAX]);
 
 /* Whether a reply with this parent belongs to the turn. Before the ack (ack NULL) or without a

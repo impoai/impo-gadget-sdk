@@ -15,6 +15,12 @@ extern "C" {
 /* An Impo build: request streams (noise_ctrl_req_*), impo_commands_describe/
  * capabilities and impo_state_power(), bridged to gadget/ in link/impo_glue_commands.c. */
 #define CONFIG_IMPO_ENABLED 1
+/* Fit one complete typical 2 KB Noise body frame in one TLS write. Does not
+ * change the small-session RX capacity or the outbound request queue budget. */
+#define NOISE_CTRL_WS_WRITE_BYTES 4096
+#include <stdbool.h>
+bool gadget_voice_wakeup_available(void);
+#define NOISE_CTRL_WAKEUP_SUPPORTED gadget_voice_wakeup_available()
 
 /*
  * CONFIG_SPIRAM stays unset although every ARCS board has PSRAM. It selects

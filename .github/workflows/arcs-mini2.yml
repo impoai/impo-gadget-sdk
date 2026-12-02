@@ -1,0 +1,15 @@
+name: ARCS Mini 2 host checks
+on:
+  pull_request:
+    paths: ['arcs/**', 'esp32/main/noise_control.cpp', 'esp32/avatar/**', '.github/workflows/arcs-mini2.yml']
+  push:
+    branches: ['codex/arcs-mini2-sdk-robin']
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sh arcs/tests/mini2/run.sh

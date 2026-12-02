@@ -24,3 +24,6 @@ impo-simulator.ppm
 # Local gadget provisioning and original-device flash backups.
 .sdk-token
 /backups/
+
+# Generated Mini 2 host product inputs
+arcs/products/*/

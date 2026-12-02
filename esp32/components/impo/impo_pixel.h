@@ -43,6 +43,9 @@ typedef struct {
 /* Accent colour of a mode (for the surrounding UI), as 0xRRGGBB. */
 uint32_t impo_pixel_accent(impo_mode_t mode);
 
+/* Initialize storage before rendering; false on allocation failure. */
+bool impo_pixel_init(void);
+
 /* Render one frame into Impo's own IMPO_PX_W x IMPO_PX_H grid. */
 void impo_pixel_render(const impo_pose_t *pose);
 

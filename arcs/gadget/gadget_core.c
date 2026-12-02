@@ -24,6 +24,8 @@
 #include "gadget_policy.h"
 #include "gadget_play_url.h"
 #include "impo_link.h"
+#include "mbedtls/base64.h"
+#include "impo_arcs_camera.h"
 
 #define TAG "gadget"
 #include "lisa_log.h"
@@ -160,10 +162,18 @@ static const char *state_name(gadget_sound_state_t s)
     }
 }
 
+static bool notify_requested(const cJSON *params)
+{
+    return cJSON_IsTrue(cJSON_GetObjectItem(params,"notify_event"));
+}
 static cJSON *cmd_beep(const cJSON *params)
 {
-    (void)params;
-    return gadget_sound_beep() == 0 ? gadget_command_ok() : gadget_command_error("speaker busy");
+    uint32_t id=0;
+    if(gadget_sound_beep_tracked(&id)!=0)return gadget_command_error("speaker busy");
+    if(notify_requested(params))gadget_sound_receipt_watch(id);
+    cJSON *r=cJSON_CreateObject();cJSON_AddNumberToObject(r,"playback_id",id);
+    cJSON_AddStringToObject(r,"boot_id",gadget_sound_boot_id());
+    return gadget_command_ok_payload(r);
 }
 
 #define SAY_MAX 1000
@@ -174,12 +184,16 @@ static cJSON *cmd_say(const cJSON *params)
     if (!cJSON_IsString(t) || t->valuestring[0] == '\0' || strlen(t->valuestring) > SAY_MAX) {
         return gadget_command_error("text must be 1 to 1000 characters");
     }
-    if (gadget_speech_say(t->valuestring) != 0) {
+    uint32_t playback_id=0;
+    if (gadget_speech_say_tracked(t->valuestring,&playback_id) != 0) {
         return gadget_command_error("not connected to Impo");
     }
     cJSON *r = cJSON_CreateObject();
     cJSON_AddStringToObject(r, "status", "fetching");
-    cJSON_AddStringToObject(r, "note", "the speech plays once Impo has made it, a few seconds from now");
+    cJSON_AddStringToObject(r, "note", "accepted; query speaker.playback_status with this boot_id and playback_id");
+    if(notify_requested(params))gadget_sound_receipt_watch(playback_id);
+    cJSON_AddNumberToObject(r,"playback_id",playback_id);
+    cJSON_AddStringToObject(r,"boot_id",gadget_sound_boot_id());
     return gadget_command_ok_payload(r);
 }
 
@@ -187,12 +201,16 @@ static cJSON *cmd_play_url(const cJSON *params)
 {
     const cJSON *u = cJSON_GetObjectItem(params, "url");
     const char *why = "url is required";
-    if (!cJSON_IsString(u) || gadget_play_url(u->valuestring, &why) != 0) {
+    uint32_t playback_id=0;
+    if (!cJSON_IsString(u) || gadget_play_url_tracked(u->valuestring, &why, &playback_id) != 0) {
         return gadget_command_error(why);
     }
     cJSON *r = cJSON_CreateObject();
     cJSON_AddStringToObject(r, "status", "fetching");
-    cJSON_AddStringToObject(r, "note", "it plays once downloaded; speaker.status tells how it went");
+    cJSON_AddStringToObject(r, "note", "accepted; query speaker.playback_status with this boot_id and playback_id");
+    if(notify_requested(params))gadget_sound_receipt_watch(playback_id);
+    cJSON_AddNumberToObject(r,"playback_id",playback_id);
+    cJSON_AddStringToObject(r,"boot_id",gadget_sound_boot_id());
     return gadget_command_ok_payload(r);
 }
 
@@ -209,8 +227,16 @@ static cJSON *cmd_set_volume(const cJSON *params)
 
 static cJSON *cmd_speaker_stop(const cJSON *params)
 {
-    (void)params;
-    gadget_sound_stop();
+    const cJSON *id=cJSON_GetObjectItem(params,"playback_id");
+    const cJSON *boot=cJSON_GetObjectItem(params,"boot_id");
+    impo_arcs_receipt_t receipt={0};
+    if(id) {
+        if(!cJSON_IsNumber(id) || !cJSON_IsString(boot) || strcmp(boot->valuestring,gadget_sound_boot_id()) ||
+           !gadget_sound_receipt_get((uint32_t)id->valuedouble,&receipt))
+            return gadget_command_error("unknown playback_id or boot_changed");
+        if(receipt.state>=IMPO_PLAYBACK_COMPLETED)return gadget_command_ok();
+    }
+    gadget_speech_cancel();
     return gadget_command_ok();
 }
 
@@ -233,17 +259,18 @@ static cJSON *cmd_speaker_status(const cJSON *params)
 static const gadget_command_t s_speaker_cmds[] = {
     { "speaker.say",
       "Say something out loud on the gadget's speaker. Returns at once; the speech starts a few seconds "
-      "later. Check speaker.status to know when it finished.",
+      "later. Query the returned boot_id/playback_id to confirm completion. notify_event defaults false; enable only for an active coordinator, never to acknowledge events.",
       "{\"text\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":1000,\"description\":\"What to say, 1 to 1000 characters.\"}}",
-      NULL, cmd_say },
+      "{\"notify_event\":{\"type\":\"boolean\"}}", cmd_say },
     { "speaker.play_url",
       "Play a sound file from the internet on the gadget's speaker: a public https MP3 (or 16-bit WAV) of at "
-      "most 1.5 MB, about a minute. Returns at once; speaker.status tells how it went.",
-      "{\"url\":{\"type\":\"string\",\"minLength\":9,\"maxLength\":1024,\"description\":\"https:// link to the MP3.\"}}", NULL, cmd_play_url },
-    { "speaker.beep", "Play a short beep.", NULL, NULL, cmd_beep },
+      "most 1.5 MB, about a minute. Returns at once; speaker.playback_status verifies the returned boot_id/playback_id.",
+      "{\"url\":{\"type\":\"string\",\"minLength\":9,\"maxLength\":1024,\"description\":\"https:// link to the MP3.\"}}", "{\"notify_event\":{\"type\":\"boolean\"}}", cmd_play_url },
+    { "speaker.beep", "Play a short beep. notify_event defaults false.", NULL, "{\"notify_event\":{\"type\":\"boolean\"}}", cmd_beep },
     { "speaker.set_volume", "Set the speaker volume. It is kept across restarts.",
       "{\"percent\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":100,\"description\":\"0 to 100.\"}}", NULL, cmd_set_volume },
-    { "speaker.stop", "Stop whatever the speaker is playing.", NULL, NULL, cmd_speaker_stop },
+    { "speaker.stop", "Stop current playback. With playback_id and boot_id, stop only that still-active sound; a finished receipt never stops a newer sound.", NULL,
+      "{\"playback_id\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4294967295},\"boot_id\":{\"type\":\"string\",\"maxLength\":16}}", cmd_speaker_stop },
     { "speaker.status", "What the speaker is doing (idle, fetching, playing, failed) and its volume.",
       NULL, NULL, cmd_speaker_status },
 };
@@ -267,12 +294,46 @@ static const gadget_command_t s_light_cmds[] = {
 
 #define LIGHT_COUNT (gadget_board_get()->show_status != NULL ? 1 : 0)
 
+/* ---- camera.capture: official JPEG/base64 result contract ---- */
+static cJSON *cmd_camera_capture(const cJSON *params)
+{
+    (void)params;
+    uint8_t *jpeg=NULL;
+    size_t bytes=0,encoded=0;
+    int rc=gadget_board_get()->camera_capture(&jpeg,&bytes);
+    if (rc || !jpeg || !bytes || bytes>IMPO_CAMERA_JPEG_MAX) {
+        free(jpeg);
+        return gadget_command_error("camera capture failed or camera busy");
+    }
+    size_t cap=(bytes+2)/3*4+1;
+    char *data=malloc(cap);
+    if (!data || mbedtls_base64_encode((unsigned char *)data,cap,&encoded,jpeg,bytes)) {
+        free(jpeg); free(data);
+        return gadget_command_error("camera encoding allocation failed");
+    }
+    free(jpeg); data[encoded]='\0';
+    cJSON *payload=cJSON_CreateObject();
+    bool ok=payload && cJSON_AddStringToObject(payload,"format","jpeg-base64") &&
+        cJSON_AddStringToObject(payload,"data_base64",data) &&
+        cJSON_AddNumberToObject(payload,"width",IMPO_CAMERA_WIDTH) &&
+        cJSON_AddNumberToObject(payload,"height",IMPO_CAMERA_HEIGHT);
+    free(data);
+    if (!ok) { cJSON_Delete(payload); return gadget_command_error("camera result allocation failed"); }
+    return gadget_command_ok_payload(payload);
+}
+static const gadget_command_t s_camera_cmds[] = {
+    { "camera.capture", "Take one photo with the built-in camera. Returns a 320x240 JPEG image for you to inspect; takes up to 30 seconds. Do not claim to see anything until the returned image is opened.",
+      NULL, NULL, cmd_camera_capture },
+};
+#define CAMERA_COUNT (gadget_board_get()->camera_capture != NULL ? 1 : 0)
+
 /* ---- registration ---- */
 
 static void describe(cJSON *commands, const gadget_command_t *c)
 {
     cJSON *spec = cJSON_AddObjectToObject(commands, c->name);
     cJSON_AddStringToObject(spec, "description", c->description);
+    if (!strcmp(c->name,"camera.capture")) cJSON_AddNumberToObject(spec,"timeout_ms",30000);
     cJSON *req = c->required ? cJSON_Parse(c->required) : NULL;
     cJSON *opt = c->optional ? cJSON_Parse(c->optional) : NULL;
     if ((c->required && req == NULL) || (c->optional && opt == NULL)) {
@@ -294,11 +355,14 @@ void gadget_describe_commands(cJSON *commands)
         { s_standard, STANDARD_COUNT },
         { s_speaker_cmds, SPEAKER_COUNT },
         { s_light_cmds, LIGHT_COUNT },
+        { s_camera_cmds, CAMERA_COUNT },
         { b->commands, b->command_count },
     };
     for (size_t g = 0; g < sizeof(groups) / sizeof(groups[0]); g++) {
         for (int i = 0; i < groups[g].count; i++) {
-            if (cJSON_GetObjectItem(commands, groups[g].list[i].name) == NULL) {
+            const cJSON *existing=cJSON_GetObjectItem(commands,groups[g].list[i].name);
+            if (existing == NULL || cJSON_GetObjectItem(existing,"description")==NULL) {
+                cJSON_DeleteItemFromObject(commands,groups[g].list[i].name);
                 describe(commands, &groups[g].list[i]);
             }
         }
@@ -319,9 +383,10 @@ void gadget_fill_capabilities(cJSON *params)
     cJSON_AddBoolToObject(cap, "speaker", s_speaker);
     cJSON_AddBoolToObject(cap, "microphone", s_voice);
     cJSON_AddBoolToObject(cap, "push_to_talk", s_voice);
-    cJSON_AddBoolToObject(cap, "battery", b->read_power != NULL);
+    gadget_power_t power={0};
+    cJSON_AddBoolToObject(cap, "battery", b->read_power && b->read_power(&power)==0 && power.has_battery);
     cJSON_AddBoolToObject(cap, "buttons", b->poll_buttons != NULL);
-    cJSON_AddBoolToObject(cap, "camera", false);
+    cJSON_AddBoolToObject(cap, "camera", b->camera_capture != NULL);
     cJSON *features = cJSON_AddArrayToObject(cap, "features");
     if (b->features != NULL) {
         char buf[128];
@@ -352,6 +417,9 @@ cJSON *gadget_run_command(const char *name, const cJSON *params)
         if (strcmp(s_light_cmds[i].name, name) == 0) {
             c = &s_light_cmds[i];
         }
+    }
+    for (int i = 0; i < CAMERA_COUNT && c == NULL; i++) {
+        if (strcmp(s_camera_cmds[i].name,name)==0) c=&s_camera_cmds[i];
     }
     for (int i = 0; i < b->command_count && c == NULL; i++) {
         if (strcmp(b->commands[i].name, name) == 0) {
@@ -395,7 +463,7 @@ int gadget_start(void)
               b->event_count);
     int r = b->init != NULL ? b->init() : 0;
     if (b->audio.speaker) {
-        s_speaker = gadget_sound_start(b->audio.set_amp) == 0;
+        s_speaker = gadget_sound_start(b->audio.set_amp) == 0 && gadget_speech_start() == 0;
     }
     /* Voice needs the speaker for replies, the mic, and a button to start a turn. */
     if (s_speaker && b->audio.microphone && b->poll_buttons != NULL && gadget_voice_start() == 0) {

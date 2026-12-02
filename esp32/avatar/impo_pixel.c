@@ -98,8 +98,27 @@ static const uint8_t BAYER[4][4] = {
 
 enum { PART_NONE = 0, PART_BODY, PART_WING };
 
+/* ARCS opts into PSRAM-backed storage; ESP32 keeps its existing static grid. */
+#ifdef IMPO_PIXEL_DYNAMIC_BUFFERS
+static uint8_t *s_fb;
+static uint8_t *s_part;
+#else
 static uint8_t s_fb[W * H];
 static uint8_t s_part[W * H];
+#endif
+
+bool impo_pixel_init(void)
+{
+#ifdef IMPO_PIXEL_DYNAMIC_BUFFERS
+    if (!s_fb) {
+        uint8_t *grids = malloc(2 * W * H);
+        if (!grids) return false;
+        s_fb = grids;
+        s_part = grids + W * H;
+    }
+#endif
+    return true;
+}
 static uint16_t s_pal[C_COUNT];
 static uint16_t s_pal_dim[C_COUNT];
 static float s_glow[5][3]; /* blended glow ramp and accent, 0..255 */
@@ -612,8 +631,8 @@ void impo_pixel_render(const impo_pose_t *p)
     };
 
     /* Draw back to front. */
-    memset(s_fb, C_BG, sizeof(s_fb));
-    memset(s_part, PART_NONE, sizeof(s_part));
+    memset(s_fb, C_BG, W * H);
+    memset(s_part, PART_NONE, W * H);
     float appear = mode == IMPO_MODE_BOOT ? clampf(mt / 0.9f, 0, 1) : 1.0f;
     float aura = (0.62f + 0.08f * sinf(t * 1.4f) + level * 0.25f + happy * 0.2f) * appear;
     draw_aura(cx, body_cy - 6.0f, aura);

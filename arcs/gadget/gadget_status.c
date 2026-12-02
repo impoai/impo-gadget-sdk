@@ -108,6 +108,7 @@ static void status_task(void *arg)
             plat_wifi_watch_router();
         }
         n++;
+        if (b->poll_status != NULL) b->poll_status();
         if (b->show_status != NULL) {
             gadget_sound_state_t ss = gadget_sound_state();
             gadget_status_in_t in = {

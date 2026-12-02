@@ -32,6 +32,8 @@
 #include "vm_connect.h"
 
 #include "gadget_core.h"
+#include "gadget_board.h"
+#include "link_camera.h"
 #include "impo_link.h"
 #include "impo_link_internal.h"
 #include "link_creds.h"
@@ -124,9 +126,9 @@ static void on_status(const char *status)
 static cJSON *on_command(const char *command, cJSON *params, const char *request_id,
                          noise_ctrl_session_generation_t session_generation)
 {
-    (void)request_id;
-    (void)session_generation;
     g.invokes++;
+    if (!strcmp(command,"camera.capture") && gadget_board_get()->camera_capture)
+        return link_camera_invoke(params,request_id,session_generation);
     cJSON *r = gadget_run_command(command, params);
     link_result_to_upstream(r);
     return r;

@@ -1,5 +1,6 @@
 /* speaker.play_url: a public https MP3 or WAV, at most 1.5 MB, played through gadget_sound. */
 #pragma once
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -7,6 +8,7 @@ extern "C" {
 
 /* Starts downloading and returns at once; -1 with *why when refused. */
 int gadget_play_url(const char *url, const char **why);
+int gadget_play_url_tracked(const char *url, const char **why, uint32_t *playback_id);
 const char *gadget_play_url_last(void);   /* "" before the first */
 
 #ifdef __cplusplus

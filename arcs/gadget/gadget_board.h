@@ -20,6 +20,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 
 #include "cJSON.h"
 
@@ -129,9 +130,15 @@ typedef struct {
      * (chassis.set_light); show_animation then hands it back to the status. NULL: no status light. */
     void (*show_status)(gadget_status_t status);
     void (*show_animation)(void);
+    /* Optional nonblocking application maintenance, every 100 ms. */
+    void (*poll_status)(void);
 
     /* Called when the device goes to standby or wakes; park actuators, pause sensors. NULL: nothing. */
     void (*standby)(bool enter);
+
+    /* Blocking on-demand JPEG capture, only called on a worker task. NULL: no camera.
+     * On success return a malloc-owned JPEG in *jpeg and its length in *bytes. */
+    int (*camera_capture)(uint8_t **jpeg, size_t *bytes);
 
     /* Commands only this board has; may be left out. */
     const gadget_command_t *commands;

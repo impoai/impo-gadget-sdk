@@ -133,7 +133,7 @@ static void test_chat(void)
                                "\"a3\",\"display_text\":\"x\",\"display_text_ready\":false}}", parent) == NULL,
           "not ready yet is skipped");
     t = gadget_chat_feed(&c, "{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":"
-                             "\"a3\",\"display_text\":\"now ready\"}}", parent);
+                             "\"a3\",\"parent_message_id\":\"m1\",\"display_text\":\"now ready\"}}", parent);
     CHECK(t && strcmp(t, "now ready") == 0, "and handed out once it is ready");
     free(t);
     CHECK(gadget_chat_feed(&c, "{\"type\":\"subscribed\"}", parent) == NULL, "the subscription ack is skipped");
@@ -141,7 +141,7 @@ static void test_chat(void)
     for (int i = 0; i < 20; i++) {
         char line[200];
         snprintf(line, sizeof(line), "{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":"
-                 "{\"message_id\":\"z%d\",\"display_text\":\"t\"}}", i);
+                 "{\"message_id\":\"z%d\",\"parent_message_id\":\"m1\",\"display_text\":\"t\"}}", i);
         free(gadget_chat_feed(&c, line, parent));
     }
     t = gadget_chat_feed(&c, "{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":"

@@ -16,6 +16,7 @@
 #define KV_BOOT_HANG "debug.boot_hang"
 
 #include "platform_arcs.h"
+#include "sdk_version.h"
 
 static int reboot_cmd(int argc, char **argv)
 {
@@ -53,6 +54,7 @@ static int version_cmd(int argc, char **argv)
 {
     (void)argc; (void)argv;
     shellPrint(shellGetCurrent(), "impo-gadget-arcs %s\n", plat_firmware_version());
+    shellPrint(shellGetCurrent(), "ListenAI ARCS SDK %s\n", SDK_VERSION_STRING);
     return 0;
 }
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) | SHELL_CMD_DISABLE_RETURN,

@@ -37,6 +37,17 @@ typedef struct {
     void (*on_end)(const char *error);
 } impo_link_stream_sink_t;
 
+/* Context-bearing internal variant. The context must outlive callbacks already
+ * executing at cancellation; an integer epoch encoded as a pointer is safe. */
+typedef struct {
+    void (*on_begin)(void *ctx);
+    void (*on_status)(void *ctx, int status);
+    void (*on_data)(void *ctx, const unsigned char *data, size_t len);
+    void (*on_end)(void *ctx, const char *error);
+} impo_link_stream_sink_ctx_t;
+int impo_link_stream_open_ctx(const char *path, const char *content_type, const char *accept,
+    const void *body, size_t len, bool more, const impo_link_stream_sink_ctx_t *sink, void *ctx);
+
 /* Request streams on the Noise session. Any task may call these; the work runs on the link
  * task in order, and the sink's callbacks run there too.
  * open: POST path with body; more=true when send() will add to the body. Returns a handle, or

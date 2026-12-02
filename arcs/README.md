@@ -168,3 +168,7 @@ here with permission. `../NOTICE` records this.
 
 Building needs the ARCS SDK, which is not part of this repository and comes
 under ListenAI's terms.
+
+## Arcs Mini 2 voice companion (experimental)
+
+The `arcs_mini2` single-screen target includes configurable product/wake resources, application SDK, Robin UI and companion functions. See [guide and screenshots](docs/ARCS_MINI2_SDK.md). Stability acceptance is pending; this is separate from the robot-dog target.
